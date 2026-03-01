@@ -1,48 +1,103 @@
 import csv
+import time
 import requests
 from bs4 import BeautifulSoup
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from config import CATEGORIES, BASE_URL
 
-with open("product_urls.txt", "r", encoding="utf-8") as f:
-    product_urls = [
-        line.strip()
-        for line in f
-        if "/product/" in line.strip()
-    ]
-
-print(f"Filtered product URLs: {len(product_urls)}")
-print(product_urls[:5])
+OUTPUT_FILE = "iot_business_news_master_dataset.csv"
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0"})
+session.headers.update({
+    "User-Agent": "Mozilla/5.0"
+})
 
-def scrape_product(url):
-    response = session.get(url, timeout=10)
-    soup = BeautifulSoup(response.text, "lxml")
 
-    name = soup.find("h2", class_="product_title")
-    price = soup.find(class_="price")
+def scrape_category(category):
+    print(f"\nStarting category: {category}")
 
-    return [
-        name.get_text(strip=True) if name else "N/A",
-        price.get_text(strip=True) if price else "N/A",
-        url
-    ]
+    page_number = 1
+    category_results = []
 
-results = []
+    while True:
+        url = BASE_URL.format(category, page_number)
+        print(f"Scraping {category} - Page {page_number}")
 
-with ThreadPoolExecutor(max_workers=15) as executor:
-    futures = [executor.submit(scrape_product, url) for url in product_urls]
+        try:
+            response = session.get(url, timeout=20)
 
-    for i, future in enumerate(as_completed(futures), 1):
-        result = future.result()
-        if result:
-            results.append(result)
-        print(f"[{i}/{len(product_urls)}] Done")
+            if response.status_code != 200:
+                print(f"End of pages for {category}")
+                break
 
-with open("products.csv", "w", newline="", encoding="utf-8") as file:
-    writer = csv.writer(file)
-    writer.writerow(["Name", "Price", "URL"])
-    writer.writerows(results)
+            soup = BeautifulSoup(response.text, "html.parser")
+            posts = soup.select("ul.cat-grid > li")
 
-print("Finished.")
+            if not posts:
+                print(f"No more posts in {category}")
+                break
+
+            for post in posts:
+                title_tag = post.select_one("h2.cat-grid-title a")
+                title = title_tag.get_text(strip=True) if title_tag else "N/A"
+                article_url = title_tag["href"] if title_tag else "N/A"
+
+                date_tag = post.select_one("time.entry-date")
+                date = date_tag.get_text(strip=True) if date_tag else "N/A"
+
+                author_tag = post.select_one("div.author-link a")
+                author = author_tag.get_text(strip=True) if author_tag else "N/A"
+
+                summary_tag = post.select_one("div.entry-content.cat-list-meta p")
+                summary = summary_tag.get_text(strip=True) if summary_tag else "N/A"
+
+                category_results.append([
+                    title,
+                    date,
+                    author,
+                    summary,
+                    article_url,
+                    category  # <-- Source Category Added
+                ])
+
+            page_number += 1
+            time.sleep(1)
+
+        except Exception as e:
+            print(f"Error in {category} page {page_number}: {e}")
+            break
+
+    print(f"Collected {len(category_results)} articles from {category}")
+    return category_results
+
+
+def main():
+    all_results = []
+    seen_urls = set()  # Prevent duplicates
+
+    for category in CATEGORIES:
+        category_data = scrape_category(category)
+
+        for row in category_data:
+            if row[4] not in seen_urls:
+                seen_urls.add(row[4])
+                all_results.append(row)
+
+    print(f"\nTotal unique articles collected: {len(all_results)}")
+
+    with open(OUTPUT_FILE, "w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow([
+            "Title",
+            "Date",
+            "Author",
+            "Summary",
+            "URL",
+            "Source_Category"
+        ])
+        writer.writerows(all_results)
+
+    print(f"\nMaster dataset saved as: {OUTPUT_FILE}")
+
+
+if __name__ == "__main__":
+    main()
